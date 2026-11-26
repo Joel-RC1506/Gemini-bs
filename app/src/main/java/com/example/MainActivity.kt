@@ -21,8 +21,10 @@ import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.Map
+import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.Map
 import androidx.compose.material3.HorizontalDivider
@@ -51,12 +53,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.data.ai.TransitAiAssistant
 import com.example.data.local.MueveTDatabase
 import com.example.data.location.GpsLocationClient
 import com.example.data.repository.TransitRepository
 import com.example.ui.components.MueveTHeader
 import com.example.ui.components.RouteDetailSheet
 import com.example.ui.components.TripSearchSheet
+import com.example.ui.screens.AssistantChatScreen
 import com.example.ui.screens.ContributeScreen
 import com.example.ui.screens.ExploraScreen
 import com.example.ui.screens.SavedRoutesScreen
@@ -74,15 +78,18 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        // Must run before setContent, ViewModels, or any Firebase operation
+        configureAppCheck(this, intent)
 
         val database = MueveTDatabase.getInstance(applicationContext)
         val repository = TransitRepository(database.mueveTDao())
         val gpsClient = GpsLocationClient(applicationContext)
+        val aiAssistant = TransitAiAssistant()
 
         setContent {
             MueveTTheme {
                 val vm: MueveTViewModel = viewModel(
-                    factory = MueveTViewModel.Factory(repository, gpsClient)
+                    factory = MueveTViewModel.Factory(repository, gpsClient, aiAssistant)
                 )
                 MueveTApp(viewModel = vm, repository = repository)
             }
@@ -235,6 +242,17 @@ fun MueveTApp(
                         onSubmitReport = viewModel::submitContribution,
                         modifier = Modifier.weight(1f),
                     )
+
+                    AppTab.ASISTENTE -> AssistantChatScreen(
+                        messages = uiState.chatMessages,
+                        selectedModel = uiState.selectedAiModel,
+                        isSending = uiState.isChatSending,
+                        errorMessage = uiState.chatErrorMessage,
+                        onSelectModel = viewModel::selectAiModel,
+                        onSendMessage = viewModel::sendChatMessage,
+                        onClearChat = viewModel::clearChat,
+                        modifier = Modifier.weight(1f),
+                    )
                 }
             }
         }
@@ -356,6 +374,32 @@ private fun MueveTBottomBar(
                 ),
                 modifier = Modifier.testTag("nav_contribuir"),
             )
+
+            NavigationBarItem(
+                selected = selectedTab == AppTab.ASISTENTE,
+                onClick = { onSelectTab(AppTab.ASISTENTE) },
+                icon = {
+                    Icon(
+                        imageVector = if (selectedTab == AppTab.ASISTENTE) Icons.Filled.AutoAwesome else Icons.Outlined.AutoAwesome,
+                        contentDescription = null,
+                    )
+                },
+                label = {
+                    Text(
+                        text = stringResource(R.string.tab_assistant),
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = if (selectedTab == AppTab.ASISTENTE) FontWeight.SemiBold else FontWeight.Normal,
+                    )
+                },
+                colors = NavigationBarItemDefaults.colors(
+                    selectedIconColor = Terracotta,
+                    selectedTextColor = Terracotta,
+                    unselectedIconColor = InkSecondary,
+                    unselectedTextColor = InkSecondary,
+                    indicatorColor = Color.Transparent,
+                ),
+                modifier = Modifier.testTag("nav_asistente"),
+            )
         }
     }
 }
@@ -412,6 +456,24 @@ private fun MueveTNavRail(
             onClick = { onSelectTab(AppTab.CONTRIBUIR) },
             icon = { Icon(Icons.Filled.Add, contentDescription = null) },
             label = { Text(stringResource(R.string.tab_contribute)) },
+            colors = NavigationRailItemDefaults.colors(
+                selectedIconColor = Terracotta,
+                selectedTextColor = Terracotta,
+                unselectedIconColor = InkSecondary,
+                unselectedTextColor = InkSecondary,
+                indicatorColor = Color.Transparent,
+            ),
+        )
+        NavigationRailItem(
+            selected = selectedTab == AppTab.ASISTENTE,
+            onClick = { onSelectTab(AppTab.ASISTENTE) },
+            icon = {
+                Icon(
+                    imageVector = if (selectedTab == AppTab.ASISTENTE) Icons.Filled.AutoAwesome else Icons.Outlined.AutoAwesome,
+                    contentDescription = null,
+                )
+            },
+            label = { Text(stringResource(R.string.tab_assistant)) },
             colors = NavigationRailItemDefaults.colors(
                 selectedIconColor = Terracotta,
                 selectedTextColor = Terracotta,

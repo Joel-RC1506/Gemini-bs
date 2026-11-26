@@ -63,6 +63,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.BuildConfig
 import com.example.R
 import com.example.data.model.GpsPoint
 import com.example.data.model.MapBounds
@@ -80,6 +81,20 @@ import com.example.ui.theme.MapWaterBg
 import com.example.ui.theme.SurfaceWhite
 import com.example.ui.theme.Terracotta
 import com.example.ui.theme.UserLocationBlue
+import com.google.android.gms.maps.CameraUpdateFactory
+import com.google.android.gms.maps.model.CameraPosition
+import com.google.android.gms.maps.model.Dash
+import com.google.android.gms.maps.model.Gap
+import com.google.android.gms.maps.model.LatLng
+import com.google.maps.android.compose.GoogleMap
+import com.google.maps.android.compose.MapProperties
+import com.google.maps.android.compose.MapUiSettings
+import com.google.maps.android.compose.Marker
+import com.google.maps.android.compose.MarkerState
+import com.google.maps.android.compose.Polyline
+import com.google.maps.android.compose.rememberCameraPositionState
+import kotlinx.coroutines.launch
+import androidx.compose.runtime.rememberCoroutineScope
 import kotlin.math.roundToInt
 
 @Composable
@@ -93,6 +108,23 @@ fun TransitMapCanvas(
     onReportClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val hasMapsApiKey = remember {
+        BuildConfig.MAPS_API_KEY.isNotBlank() && BuildConfig.MAPS_API_KEY != "MY_MAPS_API_KEY"
+    }
+    if (hasMapsApiKey) {
+        GooglePlatformTransitMap(
+            routes = routes,
+            selectedRouteId = selectedRouteId,
+            hasLocationPermission = hasLocationPermission,
+            currentGpsLocation = currentGpsLocation,
+            onSelectRoute = onSelectRoute,
+            onRequestLocationOrRecenter = onRequestLocationOrRecenter,
+            onReportClick = onReportClick,
+            modifier = modifier,
+        )
+        return
+    }
+
     var zoom by remember { mutableFloatStateOf(1.0f) }
     var panOffset by remember { mutableStateOf(Offset.Zero) }
 
@@ -560,4 +592,201 @@ private fun MapAreaLabel(text: String, offset: Offset) {
             IntOffset(offset.x.roundToInt(), offset.y.roundToInt())
         },
     )
+}
+
+@Composable
+private fun GooglePlatformTransitMap(
+    routes: List<TransitRoute>,
+    selectedRouteId: String,
+    hasLocationPermission: Boolean,
+    currentGpsLocation: GpsPoint?,
+    onSelectRoute: (String) -> Unit,
+    onRequestLocationOrRecenter: () -> Unit,
+    onReportClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val scope = rememberCoroutineScope()
+    val defaultCdmx = remember { LatLng(19.4285, -99.1615) }
+    val cameraPositionState = rememberCameraPositionState {
+        position = CameraPosition.fromLatLngZoom(defaultCdmx, 13.5f)
+    }
+    val selectedRoute = routes.firstOrNull { it.id == selectedRouteId }
+
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(276.dp)
+            .clipToBounds()
+    ) {
+        GoogleMap(
+            modifier = Modifier.fillMaxSize(),
+            cameraPositionState = cameraPositionState,
+            properties = MapProperties(isMyLocationEnabled = hasLocationPermission),
+            uiSettings = MapUiSettings(
+                zoomControlsEnabled = false,
+                myLocationButtonEnabled = false,
+                mapToolbarEnabled = false,
+            ),
+        ) {
+            routes.forEach { route ->
+                val isSelected = route.id == selectedRouteId
+                val points = route.pathPoints.map { LatLng(it.lat, it.lng) }
+                if (points.size >= 2) {
+                    Polyline(
+                        points = points,
+                        color = Color(route.badgeColorHex).copy(alpha = if (isSelected) 1f else 0.55f),
+                        width = if (isSelected) 12f else 6f,
+                        pattern = if (route.isDashed) listOf(Dash(20f), Gap(12f)) else null,
+                        clickable = true,
+                        onClick = { onSelectRoute(route.id) },
+                    )
+                }
+            }
+
+            selectedRoute?.stops?.forEach { stop ->
+                Marker(
+                    state = MarkerState(position = LatLng(stop.lat, stop.lng)),
+                    title = stop.name,
+                    snippet = "Ruta ${selectedRoute.code} · ${selectedRoute.formattedPrice}",
+                )
+            }
+        }
+
+        // Top-left zone pill
+        Surface(
+            shape = RoundedCornerShape(50),
+            color = SurfaceWhite.copy(alpha = 0.96f),
+            shadowElevation = 3.dp,
+            modifier = Modifier
+                .align(Alignment.TopStart)
+                .padding(12.dp),
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(8.dp)
+                        .clip(CircleShape)
+                        .background(CapacityLow)
+                )
+                Spacer(modifier = Modifier.width(7.dp))
+                Text(
+                    text = "Google Maps · Cuauhtémoc",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = InkPrimary,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+        }
+
+        // Top-right GPS status pill
+        Surface(
+            shape = RoundedCornerShape(50),
+            color = SurfaceWhite.copy(alpha = 0.96f),
+            shadowElevation = 3.dp,
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .padding(12.dp)
+                .clickable { onRequestLocationOrRecenter() }
+                .testTag("map_gps_status_pill"),
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (hasLocationPermission) {
+                    Box(
+                        modifier = Modifier
+                            .size(7.dp)
+                            .clip(CircleShape)
+                            .background(CapacityLow)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                }
+                Text(
+                    text = if (hasLocationPermission) "GPS activo" else "Activar GPS",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = if (hasLocationPermission) ForestGreen else InkPrimary,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+        }
+
+        // Right-side Zoom controls
+        Surface(
+            shape = RoundedCornerShape(14.dp),
+            color = SurfaceWhite.copy(alpha = 0.97f),
+            shadowElevation = 4.dp,
+            modifier = Modifier
+                .align(Alignment.CenterEnd)
+                .padding(end = 12.dp),
+        ) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                IconButton(
+                    onClick = { scope.launch { cameraPositionState.animate(CameraUpdateFactory.zoomIn()) } },
+                    modifier = Modifier.size(44.dp).testTag("map_zoom_in"),
+                ) {
+                    Icon(Icons.Filled.Add, stringResource(R.string.cd_zoom_in), tint = InkPrimary, modifier = Modifier.size(20.dp))
+                }
+                Box(modifier = Modifier.width(28.dp).height(1.dp).background(CardBorder))
+                IconButton(
+                    onClick = { scope.launch { cameraPositionState.animate(CameraUpdateFactory.zoomOut()) } },
+                    modifier = Modifier.size(44.dp).testTag("map_zoom_out"),
+                ) {
+                    Icon(Icons.Filled.Remove, stringResource(R.string.cd_zoom_out), tint = InkPrimary, modifier = Modifier.size(20.dp))
+                }
+            }
+        }
+
+        // Bottom-left Recenter button
+        Surface(
+            shape = RoundedCornerShape(14.dp),
+            color = SurfaceWhite.copy(alpha = 0.97f),
+            shadowElevation = 4.dp,
+            modifier = Modifier
+                .align(Alignment.BottomStart)
+                .padding(12.dp)
+                .size(48.dp)
+                .testTag("map_recenter_button"),
+            onClick = {
+                onRequestLocationOrRecenter()
+                val target = currentGpsLocation?.let { LatLng(it.lat, it.lng) } ?: defaultCdmx
+                scope.launch {
+                    cameraPositionState.animate(CameraUpdateFactory.newLatLngZoom(target, 14f))
+                }
+            },
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(Icons.Filled.NearMe, stringResource(R.string.cd_recenter_map), tint = InkPrimary, modifier = Modifier.size(20.dp))
+            }
+        }
+
+        // Bottom-right Terracotta CTA pill
+        Surface(
+            shape = RoundedCornerShape(50),
+            color = Terracotta,
+            shadowElevation = 5.dp,
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .padding(12.dp)
+                .testTag("map_report_button"),
+            onClick = onReportClick,
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(Icons.Filled.Add, contentDescription = null, tint = InkPrimary, modifier = Modifier.size(18.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = stringResource(R.string.report_route_cta),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = InkPrimary,
+                    fontWeight = FontWeight.Bold,
+                )
+            }
+        }
+    }
 }

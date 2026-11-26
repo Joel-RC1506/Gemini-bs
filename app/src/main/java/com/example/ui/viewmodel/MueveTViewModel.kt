@@ -1,8 +1,13 @@
 package com.example.ui.viewmodel
 
+import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.example.data.ai.AiModelTier
+import com.example.data.ai.ChatMessage
+import com.example.data.ai.StreamChatEvent
+import com.example.data.ai.TransitAiAssistant
 import com.example.data.location.GpsLocationClient
 import com.example.data.model.CapacityLevel
 import com.example.data.model.GpsPoint
@@ -11,7 +16,9 @@ import com.example.data.model.RouteReport
 import com.example.data.model.TransitRoute
 import com.example.data.model.TransportType
 import com.example.data.repository.TransitRepository
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -19,11 +26,13 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import java.util.UUID
 
 enum class AppTab {
     EXPLORA,
     GUARDADAS,
     CONTRIBUIR,
+    ASISTENTE,
 }
 
 data class ContributeFormState(
@@ -59,6 +68,10 @@ data class MueveTUiState(
     val recordedGpsTrail: List<GpsPoint> = emptyList(),
     val contributeForm: ContributeFormState = ContributeFormState(),
     val snackbarMessage: String? = null,
+    val chatMessages: List<ChatMessage> = emptyList(),
+    val selectedAiModel: AiModelTier = AiModelTier.GENERAL,
+    val isChatSending: Boolean = false,
+    val chatErrorMessage: String? = null,
 )
 
 private data class LocalUiControls(
@@ -75,12 +88,19 @@ private data class LocalUiControls(
     val recordedGpsTrail: List<GpsPoint> = emptyList(),
     val contributeForm: ContributeFormState = ContributeFormState(),
     val snackbarMessage: String? = null,
+    val chatMessages: List<ChatMessage> = emptyList(),
+    val selectedAiModel: AiModelTier = AiModelTier.GENERAL,
+    val isChatSending: Boolean = false,
+    val chatErrorMessage: String? = null,
 )
 
 class MueveTViewModel(
     private val repository: TransitRepository,
     private val gpsClient: GpsLocationClient,
+    private val aiAssistant: TransitAiAssistant,
 ) : ViewModel() {
+
+    private var chatJob: Job? = null
 
     private val controls = MutableStateFlow(
         LocalUiControls(hasLocationPermission = gpsClient.hasLocationPermission())
@@ -169,6 +189,10 @@ class MueveTViewModel(
             recordedGpsTrail = ctrl.recordedGpsTrail,
             contributeForm = ctrl.contributeForm.copy(selectedRouteId = validContributeRouteId),
             snackbarMessage = ctrl.snackbarMessage,
+            chatMessages = ctrl.chatMessages,
+            selectedAiModel = ctrl.selectedAiModel,
+            isChatSending = ctrl.isChatSending,
+            chatErrorMessage = ctrl.chatErrorMessage,
         )
     }.stateIn(
         scope = viewModelScope,
@@ -484,22 +508,138 @@ class MueveTViewModel(
         }
     }
 
+    fun selectAiModel(tier: AiModelTier) {
+        controls.update { it.copy(selectedAiModel = tier) }
+    }
+
+    fun clearChat() {
+        chatJob?.cancel()
+        controls.update {
+            it.copy(
+                chatMessages = emptyList(),
+                isChatSending = false,
+                chatErrorMessage = null,
+            )
+        }
+    }
+
+    fun sendChatMessage(prompt: String) {
+        val clean = prompt.trim()
+        if (clean.isBlank() || controls.value.isChatSending) return
+
+        val priorHistory = controls.value.chatMessages
+        val selectedTier = controls.value.selectedAiModel
+        val userMsg = ChatMessage(
+            id = UUID.randomUUID().toString(),
+            isUser = true,
+            text = clean,
+        )
+        val assistantMsgId = UUID.randomUUID().toString()
+        val placeholderMsg = ChatMessage(
+            id = assistantMsgId,
+            isUser = false,
+            text = "",
+            isStreaming = true,
+            modelLabel = "MueveT · ${selectedTier.labelEs}",
+        )
+
+        controls.update {
+            it.copy(
+                chatMessages = priorHistory + userMsg + placeholderMsg,
+                isChatSending = true,
+                chatErrorMessage = null,
+            )
+        }
+
+        val routesSummary = uiState.value.allRoutes.joinToString("\n") { r ->
+            "- Ruta ${r.code} (${r.title}, ${r.transportType.labelEs}, ${r.durationMinutes} min, ${r.formattedPrice}, ${r.capacity.labelEs})"
+        }
+        val gps = controls.value.currentGpsLocation
+
+        chatJob?.cancel()
+        chatJob = viewModelScope.launch {
+            try {
+                aiAssistant.sendMessageStream(
+                    userMessage = clean,
+                    history = priorHistory,
+                    modelTier = selectedTier,
+                    userLat = gps?.lat,
+                    userLng = gps?.lng,
+                    routesSummary = routesSummary,
+                ).collect { event ->
+                    when (event) {
+                        is StreamChatEvent.PartialText -> {
+                            controls.update { ctrl ->
+                                ctrl.copy(
+                                    chatMessages = ctrl.chatMessages.map { m ->
+                                        if (m.id == assistantMsgId) m.copy(text = event.text) else m
+                                    }
+                                )
+                            }
+                        }
+
+                        is StreamChatEvent.Completed -> {
+                            controls.update { ctrl ->
+                                ctrl.copy(
+                                    chatMessages = ctrl.chatMessages.map { m ->
+                                        if (m.id == assistantMsgId) {
+                                            m.copy(
+                                                text = event.fullText,
+                                                isStreaming = false,
+                                                mapsSources = event.mapsSources,
+                                            )
+                                        } else {
+                                            m
+                                        }
+                                    },
+                                    isChatSending = false,
+                                )
+                            }
+                        }
+                    }
+                }
+            } catch (e: TimeoutCancellationException) {
+                Log.e("MueveTChat", "Gemini chat timed out", e)
+                controls.update { ctrl ->
+                    ctrl.copy(
+                        chatMessages = ctrl.chatMessages.filterNot { it.id == assistantMsgId && it.text.isBlank() },
+                        isChatSending = false,
+                        chatErrorMessage = "La consulta tardó más de 60 segundos. Intenta de nuevo.",
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e("MueveTChat", "Gemini chat failed", e)
+                controls.update { ctrl ->
+                    ctrl.copy(
+                        chatMessages = ctrl.chatMessages.filterNot { it.id == assistantMsgId && it.text.isBlank() },
+                        isChatSending = false,
+                        chatErrorMessage = e.localizedMessage ?: "No se pudo conectar con Gemini.",
+                    )
+                }
+            }
+        }
+    }
+
     fun dismissSnackbar() {
         controls.update { it.copy(snackbarMessage = null) }
     }
 
     override fun onCleared() {
         gpsTrackingJob?.cancel()
+        chatJob?.cancel()
         super.onCleared()
     }
 
     class Factory(
         private val repository: TransitRepository,
         private val gpsClient: GpsLocationClient,
+        private val aiAssistant: TransitAiAssistant,
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
-            return MueveTViewModel(repository, gpsClient) as T
+            return MueveTViewModel(repository, gpsClient, aiAssistant) as T
         }
     }
 }
