@@ -97,12 +97,12 @@ data class GpsPoint(
 )
 
 object MapBounds {
-    const val MIN_LAT = 19.408
-    const val MAX_LAT = 19.452
-    const val MIN_LNG = -99.188
-    const val MAX_LNG = -99.132
+    const val MIN_LAT = 19.255
+    const val MAX_LAT = 19.315
+    const val MIN_LNG = -99.710
+    const val MAX_LNG = -99.605
 
-    fun isWithinCdmxViewport(lat: Double, lng: Double): Boolean =
+    fun isWithinTolucaViewport(lat: Double, lng: Double): Boolean =
         lat in MIN_LAT..MAX_LAT && lng in MIN_LNG..MAX_LNG
 
     fun toNormalizedPoint(lat: Double, lng: Double): MapPoint {

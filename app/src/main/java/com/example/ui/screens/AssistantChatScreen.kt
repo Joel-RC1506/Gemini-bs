@@ -75,10 +75,10 @@ import com.example.ui.theme.SurfaceWhite
 import com.example.ui.theme.Terracotta
 
 private val SuggestedPrompts = listOf(
-    "¿Qué ruta conviene de Juárez a Chapultepec?",
-    "Paradas de camión cerca del Ángel de la Independencia",
-    "Opciones más baratas hacia Roma Norte",
-    "Estaciones de Metro cercanas a Buenavista",
+    "¿Qué ruta conviene del Centro a Ciudad Universitaria?",
+    "Paradas de camión cerca de Paseo Tollocan",
+    "Opciones más baratas hacia Metepec",
+    "Rutas cercanas a la Terminal de Toluca",
 )
 
 @OptIn(ExperimentalLayoutApi::class)

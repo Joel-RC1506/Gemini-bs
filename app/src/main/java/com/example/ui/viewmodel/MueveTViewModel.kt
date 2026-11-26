@@ -15,18 +15,25 @@ import com.example.data.model.RouteFilter
 import com.example.data.model.RouteReport
 import com.example.data.model.TransitRoute
 import com.example.data.model.TransportType
+import com.example.data.remote.OperationType
+import com.example.data.remote.UserCloudRepository
+import com.example.data.remote.UserProfileRecord
+import com.example.data.remote.handleFirestoreError
 import com.example.data.repository.TransitRepository
+import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.util.UUID
+import kotlin.math.abs
 
 enum class AppTab {
     EXPLORA,
@@ -64,6 +71,9 @@ data class MueveTUiState(
     val isTripSearchOpen: Boolean = false,
     val hasLocationPermission: Boolean = false,
     val currentGpsLocation: GpsPoint? = null,
+    val currentPlaceName: String? = null,
+    val currentDetailedAddress: String? = null,
+    val isUsingLiveOrigin: Boolean = true,
     val isRecordingGpsPath: Boolean = false,
     val recordedGpsTrail: List<GpsPoint> = emptyList(),
     val contributeForm: ContributeFormState = ContributeFormState(),
@@ -72,6 +82,7 @@ data class MueveTUiState(
     val selectedAiModel: AiModelTier = AiModelTier.GENERAL,
     val isChatSending: Boolean = false,
     val chatErrorMessage: String? = null,
+    val userProfile: UserProfileRecord? = null,
 )
 
 private data class LocalUiControls(
@@ -84,6 +95,9 @@ private data class LocalUiControls(
     val isTripSearchOpen: Boolean = false,
     val hasLocationPermission: Boolean = false,
     val currentGpsLocation: GpsPoint? = null,
+    val currentPlaceName: String? = null,
+    val currentDetailedAddress: String? = null,
+    val isUsingLiveOrigin: Boolean = true,
     val isRecordingGpsPath: Boolean = false,
     val recordedGpsTrail: List<GpsPoint> = emptyList(),
     val contributeForm: ContributeFormState = ContributeFormState(),
@@ -92,12 +106,15 @@ private data class LocalUiControls(
     val selectedAiModel: AiModelTier = AiModelTier.GENERAL,
     val isChatSending: Boolean = false,
     val chatErrorMessage: String? = null,
+    val userProfile: UserProfileRecord? = null,
 )
 
 class MueveTViewModel(
     private val repository: TransitRepository,
+    private val cloudRepository: UserCloudRepository,
     private val gpsClient: GpsLocationClient,
     private val aiAssistant: TransitAiAssistant,
+    private val currentUserId: String,
 ) : ViewModel() {
 
     private var chatJob: Job? = null
@@ -105,15 +122,79 @@ class MueveTViewModel(
     private val controls = MutableStateFlow(
         LocalUiControls(hasLocationPermission = gpsClient.hasLocationPermission())
     )
-    private var gpsTrackingJob: Job? = null
+    private var liveLocationJob: Job? = null
+    private var geocodeJob: Job? = null
+    private var cloudProfileJob: Job? = null
+    private var cloudSavedJob: Job? = null
+    private var lastGeocodedPoint: GpsPoint? = null
 
     init {
         viewModelScope.launch {
             repository.ensureSeeded()
+            val registerResult = cloudRepository.registerOrUpdateCurrentUser(
+                city = controls.value.currentPlaceName ?: "Toluca"
+            )
+            registerResult.getOrNull()?.let { profile ->
+                controls.update { it.copy(userProfile = profile) }
+            }
             if (gpsClient.hasLocationPermission()) {
-                refreshGpsFix()
+                startLiveLocationUpdates()
             }
         }
+        startCloudListeners()
+    }
+
+    private fun startCloudListeners() {
+        cloudProfileJob?.cancel()
+        cloudProfileJob = viewModelScope.launch {
+            cloudRepository.observeUserProfile(currentUserId)
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    if (firestoreError != null) {
+                        handleFirestoreError(firestoreError, OperationType.GET, "users/$currentUserId")
+                    } else {
+                        Log.e("MueveTCloud", "Error observing user profile", error)
+                    }
+                }
+                .collect { profile ->
+                    if (profile != null) {
+                        controls.update { it.copy(userProfile = profile) }
+                    }
+                }
+        }
+
+        cloudSavedJob?.cancel()
+        cloudSavedJob = viewModelScope.launch {
+            cloudRepository.observeSavedRouteIds(currentUserId)
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    if (firestoreError != null) {
+                        handleFirestoreError(firestoreError, OperationType.LIST, "users/$currentUserId/saved_routes")
+                    } else {
+                        Log.e("MueveTCloud", "Error observing saved routes", error)
+                    }
+                }
+                .collect { savedIds ->
+                    repository.syncSavedIdsFromCloud(savedIds)
+                }
+        }
+    }
+
+    fun cancelCloudListeners() {
+        cloudProfileJob?.cancel()
+        cloudProfileJob = null
+        cloudSavedJob?.cancel()
+        cloudSavedJob = null
+        liveLocationJob?.cancel()
+        liveLocationJob = null
+        geocodeJob?.cancel()
+        geocodeJob = null
     }
 
     val uiState: StateFlow<MueveTUiState> = combine(
@@ -126,7 +207,10 @@ class MueveTViewModel(
         val matching = if (hasQuery) {
             routes.filter { route ->
                 val oMatch = ctrl.originQuery.isBlank() ||
+                    ctrl.isUsingLiveOrigin ||
                     ctrl.originQuery.equals("Mi ubicación actual", ignoreCase = true) ||
+                    (ctrl.currentDetailedAddress != null && ctrl.originQuery.equals(ctrl.currentDetailedAddress, ignoreCase = true)) ||
+                    (ctrl.currentPlaceName != null && ctrl.originQuery.equals(ctrl.currentPlaceName, ignoreCase = true)) ||
                     route.matchesKeyword(ctrl.originQuery)
                 val dMatch = ctrl.destinationQuery.isBlank() || route.matchesKeyword(ctrl.destinationQuery)
                 oMatch && dMatch
@@ -185,6 +269,9 @@ class MueveTViewModel(
             isTripSearchOpen = ctrl.isTripSearchOpen,
             hasLocationPermission = ctrl.hasLocationPermission,
             currentGpsLocation = ctrl.currentGpsLocation,
+            currentPlaceName = ctrl.currentPlaceName,
+            currentDetailedAddress = ctrl.currentDetailedAddress,
+            isUsingLiveOrigin = ctrl.isUsingLiveOrigin,
             isRecordingGpsPath = ctrl.isRecordingGpsPath,
             recordedGpsTrail = ctrl.recordedGpsTrail,
             contributeForm = ctrl.contributeForm.copy(selectedRouteId = validContributeRouteId),
@@ -193,6 +280,7 @@ class MueveTViewModel(
             selectedAiModel = ctrl.selectedAiModel,
             isChatSending = ctrl.isChatSending,
             chatErrorMessage = ctrl.chatErrorMessage,
+            userProfile = ctrl.userProfile,
         )
     }.stateIn(
         scope = viewModelScope,
@@ -247,31 +335,51 @@ class MueveTViewModel(
 
     fun openTripSearch() {
         controls.update { it.copy(isTripSearchOpen = true) }
+        if (gpsClient.hasLocationPermission()) {
+            refreshGpsFix()
+        }
     }
 
     fun closeTripSearch() {
         controls.update { it.copy(isTripSearchOpen = false) }
     }
 
-    fun applyTripSearch(origin: String, destination: String) {
+    fun applyTripSearch(origin: String, destination: String, useLiveOrigin: Boolean = false) {
+        val cleanOrigin = origin.trim()
+        val liveMatch = useLiveOrigin ||
+            cleanOrigin.isBlank() ||
+            cleanOrigin.equals("Mi ubicación actual", ignoreCase = true) ||
+            (controls.value.currentDetailedAddress != null && cleanOrigin.equals(controls.value.currentDetailedAddress, ignoreCase = true))
         controls.update {
             it.copy(
-                originQuery = origin.trim(),
+                originQuery = cleanOrigin,
                 destinationQuery = destination.trim(),
+                isUsingLiveOrigin = liveMatch,
                 isTripSearchOpen = false,
             )
         }
     }
 
     fun clearTripSearch() {
-        controls.update { it.copy(originQuery = "", destinationQuery = "") }
+        controls.update {
+            it.copy(
+                originQuery = "",
+                destinationQuery = "",
+                isUsingLiveOrigin = true,
+            )
+        }
     }
 
     fun toggleSavedRoute(route: TransitRoute) {
         viewModelScope.launch {
+            val willSave = !route.isSaved
             repository.toggleSavedRoute(route.id, route.isSaved)
-            val msg = if (!route.isSaved) {
-                "Ruta ${route.code} guardada en tus favoritas"
+            val cloudResult = cloudRepository.syncSavedRoute(currentUserId, route, save = willSave)
+            val msg = if (cloudResult.isFailure) {
+                if (willSave) "Ruta ${route.code} guardada localmente"
+                else "Ruta ${route.code} quitada localmente"
+            } else if (willSave) {
+                "Ruta ${route.code} guardada y sincronizada en tu cuenta"
             } else {
                 "Ruta ${route.code} quitada de guardadas"
             }
@@ -294,22 +402,84 @@ class MueveTViewModel(
     fun onLocationPermissionResult(granted: Boolean) {
         controls.update { it.copy(hasLocationPermission = granted) }
         if (granted) {
-            refreshGpsFix()
+            startLiveLocationUpdates()
         } else {
+            liveLocationJob?.cancel()
+            liveLocationJob = null
             controls.update {
                 it.copy(snackbarMessage = "Permiso de ubicación denegado. Puedes usar el mapa manualmente.")
             }
         }
     }
 
+    fun startLiveLocationUpdates() {
+        if (!gpsClient.hasLocationPermission()) return
+        if (liveLocationJob?.isActive == true) return
+        liveLocationJob = viewModelScope.launch {
+            val initialFix = gpsClient.getLastKnownOrCurrentLocation()
+            if (initialFix != null) {
+                applyLiveGpsPoint(initialFix)
+            }
+            gpsClient.observeLocationUpdates(intervalMillis = 2500L).collect { point ->
+                applyLiveGpsPoint(point)
+            }
+        }
+    }
+
+    private fun applyLiveGpsPoint(point: GpsPoint) {
+        val coordFallback = String.format(java.util.Locale.US, "GPS: %.4f, %.4f", point.lat, point.lng)
+        controls.update { ctrl ->
+            val updatedDetailed = ctrl.currentDetailedAddress ?: coordFallback
+            ctrl.copy(
+                hasLocationPermission = true,
+                currentGpsLocation = point,
+                currentDetailedAddress = updatedDetailed,
+                originQuery = if (ctrl.isUsingLiveOrigin && ctrl.originQuery.isNotBlank()) updatedDetailed else ctrl.originQuery,
+                recordedGpsTrail = if (ctrl.isRecordingGpsPath) {
+                    (ctrl.recordedGpsTrail + point).takeLast(50)
+                } else {
+                    ctrl.recordedGpsTrail
+                },
+            )
+        }
+        val prev = lastGeocodedPoint
+        val shouldResolve = controls.value.currentPlaceName == null ||
+            controls.value.currentDetailedAddress == null ||
+            prev == null ||
+            abs(point.lat - prev.lat) > 0.0005 ||
+            abs(point.lng - prev.lng) > 0.0005
+        if (shouldResolve) {
+            lastGeocodedPoint = point
+            geocodeJob?.cancel()
+            geocodeJob = viewModelScope.launch {
+                val resolved = gpsClient.resolvePlaceDetails(point.lat, point.lng)
+                if (resolved != null) {
+                    controls.update { ctrl ->
+                        ctrl.copy(
+                            currentPlaceName = resolved.shortLabel,
+                            currentDetailedAddress = resolved.detailedAddress,
+                            originQuery = if (ctrl.isUsingLiveOrigin && ctrl.originQuery.isNotBlank()) {
+                                resolved.detailedAddress
+                            } else {
+                                ctrl.originQuery
+                            },
+                        )
+                    }
+                }
+            }
+        }
+    }
+
     fun refreshGpsFix() {
+        startLiveLocationUpdates()
         viewModelScope.launch {
             val point = gpsClient.getLastKnownOrCurrentLocation()
-            controls.update { ctrl ->
-                ctrl.copy(
-                    hasLocationPermission = gpsClient.hasLocationPermission(),
-                    currentGpsLocation = point ?: ctrl.currentGpsLocation,
-                )
+            if (point != null) {
+                applyLiveGpsPoint(point)
+            } else {
+                controls.update { ctrl ->
+                    ctrl.copy(hasLocationPermission = gpsClient.hasLocationPermission())
+                }
             }
         }
     }
@@ -317,8 +487,6 @@ class MueveTViewModel(
     fun toggleGpsRouteRecording() {
         val currentlyRecording = controls.value.isRecordingGpsPath
         if (currentlyRecording) {
-            gpsTrackingJob?.cancel()
-            gpsTrackingJob = null
             controls.update { it.copy(isRecordingGpsPath = false) }
             return
         }
@@ -330,26 +498,19 @@ class MueveTViewModel(
             return
         }
 
-        controls.update { it.copy(isRecordingGpsPath = true) }
-        gpsTrackingJob = viewModelScope.launch {
-            val initialFix = gpsClient.getLastKnownOrCurrentLocation()
-            if (initialFix != null) {
-                controls.update { ctrl ->
-                    ctrl.copy(
-                        currentGpsLocation = initialFix,
-                        recordedGpsTrail = (ctrl.recordedGpsTrail + initialFix).takeLast(50),
-                    )
-                }
+        controls.update { ctrl ->
+            val currentFix = ctrl.currentGpsLocation
+            val updatedTrail = if (currentFix != null && ctrl.recordedGpsTrail.lastOrNull() != currentFix) {
+                (ctrl.recordedGpsTrail + currentFix).takeLast(50)
+            } else {
+                ctrl.recordedGpsTrail
             }
-            gpsClient.observeLocationUpdates().collect { point ->
-                controls.update { ctrl ->
-                    ctrl.copy(
-                        currentGpsLocation = point,
-                        recordedGpsTrail = (ctrl.recordedGpsTrail + point).takeLast(50),
-                    )
-                }
-            }
+            ctrl.copy(
+                isRecordingGpsPath = true,
+                recordedGpsTrail = updatedTrail,
+            )
         }
+        startLiveLocationUpdates()
     }
 
     fun captureCurrentGpsWaypoint() {
@@ -364,12 +525,12 @@ class MueveTViewModel(
                     )
                 }
             } else {
-                // Fallback synthetic waypoint near current CDMX viewport when device GPS has no fix yet
-                val fallback = GpsPoint(19.4285, -99.1615)
+                // Fallback synthetic waypoint in Toluca Centro when device GPS has no fix yet
+                val fallback = GpsPoint(19.2826, -99.6557)
                 controls.update { ctrl ->
                     ctrl.copy(
                         recordedGpsTrail = ctrl.recordedGpsTrail + fallback,
-                        snackbarMessage = "Punto registrado en Cuauhtémoc (esperando señal GPS)",
+                        snackbarMessage = "Punto registrado en Toluca Centro (esperando señal GPS)",
                     )
                 }
             }
@@ -458,7 +619,7 @@ class MueveTViewModel(
             controls.update { it.copy(contributeForm = it.contributeForm.copy(isSubmitting = true)) }
             val fix = state.currentGpsLocation
             if (form.isNewRouteMode) {
-                val created = repository.createMappedRouteAndReport(
+                val (created, reportId) = repository.createMappedRouteAndReport(
                     routeCode = form.newRouteCode,
                     origin = form.newRouteOrigin,
                     destination = form.newRouteDestination,
@@ -470,19 +631,31 @@ class MueveTViewModel(
                     currentLat = fix?.lat,
                     currentLng = fix?.lng,
                 )
-                gpsTrackingJob?.cancel()
-                gpsTrackingJob = null
+                cloudRepository.syncSavedRoute(currentUserId, created, save = true)
+                cloudRepository.recordCloudReport(
+                    userId = currentUserId,
+                    reportId = reportId,
+                    routeId = created.id,
+                    routeCode = created.code,
+                    routeTitle = created.title,
+                    capacity = form.capacity,
+                    priceMxn = fare,
+                    addedStops = form.addedStops,
+                    gpsPointsCount = state.recordedGpsTrail.size,
+                    latitude = fix?.lat,
+                    longitude = fix?.lng,
+                )
                 controls.update {
                     it.copy(
                         selectedRouteId = created.id,
                         isRecordingGpsPath = false,
                         recordedGpsTrail = emptyList(),
                         contributeForm = ContributeFormState(selectedRouteId = created.id),
-                        snackbarMessage = "¡Nueva ruta ${created.code} mapeada y publicada!",
+                        snackbarMessage = "¡Nueva ruta ${created.code} mapeada y sincronizada!",
                     )
                 }
             } else {
-                repository.submitReportForExistingRoute(
+                val reportId = repository.submitReportForExistingRoute(
                     routeId = form.selectedRouteId,
                     capacity = form.capacity,
                     priceMxn = fare,
@@ -491,8 +664,22 @@ class MueveTViewModel(
                     currentLat = fix?.lat,
                     currentLng = fix?.lng,
                 )
-                gpsTrackingJob?.cancel()
-                gpsTrackingJob = null
+                if (reportId != null) {
+                    val targetRoute = uiState.value.allRoutes.firstOrNull { it.id == form.selectedRouteId }
+                    cloudRepository.recordCloudReport(
+                        userId = currentUserId,
+                        reportId = reportId,
+                        routeId = form.selectedRouteId,
+                        routeCode = targetRoute?.code ?: form.selectedRouteId,
+                        routeTitle = targetRoute?.title ?: "Ruta",
+                        capacity = form.capacity,
+                        priceMxn = fare,
+                        addedStops = form.addedStops,
+                        gpsPointsCount = state.recordedGpsTrail.size,
+                        latitude = fix?.lat,
+                        longitude = fix?.lng,
+                    )
+                }
                 controls.update {
                     it.copy(
                         isRecordingGpsPath = false,
@@ -501,7 +688,7 @@ class MueveTViewModel(
                             addedStops = emptyList(),
                             isSubmitting = false,
                         ),
-                        snackbarMessage = "¡Reporte enviado! La ruta se actualizó en tiempo real.",
+                        snackbarMessage = "¡Reporte enviado y guardado en tu cuenta!",
                     )
                 }
             }
@@ -627,19 +814,27 @@ class MueveTViewModel(
     }
 
     override fun onCleared() {
-        gpsTrackingJob?.cancel()
+        cancelCloudListeners()
         chatJob?.cancel()
         super.onCleared()
     }
 
     class Factory(
         private val repository: TransitRepository,
+        private val cloudRepository: UserCloudRepository,
         private val gpsClient: GpsLocationClient,
         private val aiAssistant: TransitAiAssistant,
+        private val currentUserId: String,
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
-            return MueveTViewModel(repository, gpsClient, aiAssistant) as T
+            return MueveTViewModel(
+                repository = repository,
+                cloudRepository = cloudRepository,
+                gpsClient = gpsClient,
+                aiAssistant = aiAssistant,
+                currentUserId = currentUserId,
+            ) as T
         }
     }
 }

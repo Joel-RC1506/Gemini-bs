@@ -773,7 +773,7 @@ fun ContributeScreen(
                     OutlinedTextField(
                         value = stopDraftName,
                         onValueChange = { stopDraftName = it },
-                        label = { Text("Nombre de parada (ej. Metro Sevilla)") },
+                        label = { Text("Nombre de parada (ej. Los Portales)") },
                         singleLine = true,
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier

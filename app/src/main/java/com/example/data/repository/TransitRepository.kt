@@ -42,6 +42,12 @@ class TransitRepository(private val dao: MueveTDao) {
         dao.setRouteSaved(routeId, !currentlySaved)
     }
 
+    suspend fun syncSavedIdsFromCloud(savedIds: Set<String>) {
+        savedIds.forEach { id ->
+            dao.setRouteSaved(id, true)
+        }
+    }
+
     suspend fun recordRouteTraveled(routeId: String) {
         dao.markRouteTraveled(routeId, System.currentTimeMillis())
     }
@@ -54,10 +60,11 @@ class TransitRepository(private val dao: MueveTDao) {
         gpsTrail: List<GpsPoint>,
         currentLat: Double?,
         currentLng: Double?,
-    ) {
-        val existingEntity = dao.getRouteById(routeId) ?: return
+    ): String? {
+        val existingEntity = dao.getRouteById(routeId) ?: return null
         val existing = existingEntity.toDomain()
         val now = System.currentTimeMillis()
+        val reportId = "rep_${now}_${(100..999).random()}"
 
         val newStops = addedStopNames
             .map { it.trim() }
@@ -65,11 +72,11 @@ class TransitRepository(private val dao: MueveTDao) {
                 name.isNotBlank() && existing.stops.none { it.name.equals(name, ignoreCase = true) }
             }
             .mapIndexed { index, name ->
-                val anchor = if (currentLat != null && currentLng != null && MapBounds.isWithinCdmxViewport(currentLat, currentLng)) {
+                val anchor = if (currentLat != null && currentLng != null) {
                     MapBounds.toNormalizedPoint(currentLat, currentLng)
                 } else {
                     existing.stops.lastOrNull()?.let { MapPoint((it.x + 0.04f).coerceAtMost(0.92f), (it.y + 0.04f).coerceAtMost(0.92f), it.lat, it.lng) }
-                        ?: MapPoint(0.5f, 0.5f, 19.4326, -99.1588)
+                        ?: MapPoint(0.5f, 0.5f, 19.2826, -99.6557)
                 }
                 TransitStop(
                     id = "stop_${now}_$index",
@@ -82,11 +89,10 @@ class TransitRepository(private val dao: MueveTDao) {
             }
 
         val trailMapPoints = gpsTrail
-            .filter { MapBounds.isWithinCdmxViewport(it.lat, it.lng) }
             .map { MapBounds.toNormalizedPoint(it.lat, it.lng) }
 
         val updatedPath = if (trailMapPoints.size >= 2) {
-            (existing.pathPoints + trailMapPoints).distinctBy { "${(it.x * 100).toInt()}_${(it.y * 100).toInt()}" }
+            (existing.pathPoints + trailMapPoints).distinctBy { "${(it.lat * 10000).toInt()}_${(it.lng * 10000).toInt()}" }
         } else {
             existing.pathPoints
         }
@@ -112,7 +118,7 @@ class TransitRepository(private val dao: MueveTDao) {
 
         dao.insertReport(
             RouteReportEntity(
-                id = UUID.randomUUID().toString(),
+                id = reportId,
                 routeId = existing.id,
                 routeCode = existing.code,
                 routeTitle = existing.title,
@@ -125,6 +131,7 @@ class TransitRepository(private val dao: MueveTDao) {
                 timestamp = now,
             )
         )
+        return reportId
     }
 
     suspend fun createMappedRouteAndReport(
@@ -138,21 +145,21 @@ class TransitRepository(private val dao: MueveTDao) {
         gpsTrail: List<GpsPoint>,
         currentLat: Double?,
         currentLng: Double?,
-    ): TransitRoute {
+    ): Pair<TransitRoute, String> {
         val now = System.currentTimeMillis()
         val routeId = "ruta_user_$now"
+        val reportId = "rep_${now}_${(100..999).random()}"
         val cleanCode = routeCode.trim().ifBlank { "R-${(10..99).random()}" }
         val cleanOrigin = origin.trim().ifBlank { "Punto inicial" }
         val cleanDest = destination.trim().ifBlank { "Destino GPS" }
 
         val mappedPoints = gpsTrail
-            .filter { MapBounds.isWithinCdmxViewport(it.lat, it.lng) }
             .map { MapBounds.toNormalizedPoint(it.lat, it.lng) }
             .ifEmpty {
                 listOf(
-                    MapPoint(0.28f, 0.34f, currentLat ?: 19.435, currentLng ?: -99.168),
-                    MapPoint(0.48f, 0.42f, currentLat ?: 19.430, currentLng ?: -99.158),
-                    MapPoint(0.66f, 0.56f, currentLat ?: 19.424, currentLng ?: -99.149),
+                    MapPoint(0.42f, 0.36f, currentLat ?: 19.2925, currentLng ?: -99.6569),
+                    MapPoint(0.54f, 0.48f, currentLat ?: 19.2826, currentLng ?: -99.6557),
+                    MapPoint(0.68f, 0.62f, currentLat ?: 19.2775, currentLng ?: -99.6445),
                 )
             }
 
@@ -198,7 +205,7 @@ class TransitRepository(private val dao: MueveTDao) {
         dao.insertRoute(newRoute.toEntity())
         dao.insertReport(
             RouteReportEntity(
-                id = UUID.randomUUID().toString(),
+                id = reportId,
                 routeId = routeId,
                 routeCode = cleanCode,
                 routeTitle = newRoute.title,
@@ -211,6 +218,6 @@ class TransitRepository(private val dao: MueveTDao) {
                 timestamp = now,
             )
         )
-        return newRoute
+        return newRoute to reportId
     }
 }

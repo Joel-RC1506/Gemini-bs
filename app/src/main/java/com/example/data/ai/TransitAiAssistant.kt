@@ -63,10 +63,10 @@ class TransitAiAssistant {
 
     private val systemPrompt = content {
         text(
-            "Eres el asistente inteligente de movilidad urbana de MueveT en Ciudad de México. " +
+            "Eres el asistente inteligente de movilidad urbana de MueveT en Toluca, Estado de México. " +
                 "Tu misión es ayudar a las personas a encontrar rutas de transporte público (camiones, combis, " +
-                "trolebuses, Metro, Metrobús y taxis colectivos), ubicar paradas reales cercanas, comparar " +
-                "tarifas en MXN, tiempos de traslado y niveles de saturación. " +
+                "taxis colectivos y el Tren Interurbano El Insurgente) en Toluca, Metepec, Zinacantepec y Lerma, " +
+                "ubicar paradas reales cercanas, comparar tarifas en MXN, tiempos de traslado y niveles de saturación. " +
                 "Usa Google Maps cuando la consulta involucre ubicaciones, paradas, estaciones o lugares reales. " +
                 "Responde siempre en español claro, directo y práctico."
         )
@@ -80,8 +80,8 @@ class TransitAiAssistant {
         userLng: Double?,
         routesSummary: String,
     ): Flow<StreamChatEvent> = flow {
-        val lat = userLat ?: 19.4285
-        val lng = userLng ?: -99.1615
+        val lat = userLat ?: 19.2826
+        val lng = userLng ?: -99.6557
 
         val config = retrievalConfig {
             latLng = LatLng(latitude = lat, longitude = lng)

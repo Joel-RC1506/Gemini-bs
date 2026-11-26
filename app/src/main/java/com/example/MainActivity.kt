@@ -8,25 +8,37 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.Map
+import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.Map
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -39,24 +51,38 @@ import androidx.compose.material3.NavigationRailItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.credentials.CredentialManager
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.data.ai.TransitAiAssistant
 import com.example.data.local.MueveTDatabase
 import com.example.data.location.GpsLocationClient
+import com.example.data.remote.UserCloudRepository
 import com.example.data.repository.TransitRepository
+import com.example.ui.auth.AuthScreen
+import com.example.ui.auth.authStateFlow
+import com.example.ui.auth.signOutGoogle
 import com.example.ui.components.MueveTHeader
 import com.example.ui.components.RouteDetailSheet
 import com.example.ui.components.TripSearchSheet
@@ -64,15 +90,24 @@ import com.example.ui.screens.AssistantChatScreen
 import com.example.ui.screens.ContributeScreen
 import com.example.ui.screens.ExploraScreen
 import com.example.ui.screens.SavedRoutesScreen
+import com.example.ui.theme.CapacityHigh
+import com.example.ui.theme.CapacityLow
 import com.example.ui.theme.CreamBg
+import com.example.ui.theme.ForestGreen
 import com.example.ui.theme.InkPrimary
 import com.example.ui.theme.InkSecondary
 import com.example.ui.theme.MueveTTheme
+import com.example.ui.theme.SageBorder
+import com.example.ui.theme.SageTint
 import com.example.ui.theme.SoftDivider
 import com.example.ui.theme.SurfaceWhite
 import com.example.ui.theme.Terracotta
 import com.example.ui.viewmodel.AppTab
 import com.example.ui.viewmodel.MueveTViewModel
+import com.google.firebase.Firebase
+import com.google.firebase.auth.FirebaseUser
+import com.google.firebase.auth.auth
+import com.google.firebase.firestore.FirebaseFirestore
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -83,16 +118,66 @@ class MainActivity : ComponentActivity() {
 
         val database = MueveTDatabase.getInstance(applicationContext)
         val repository = TransitRepository(database.mueveTDao())
+        val firestoreDb = FirebaseFirestore.getInstance(
+            applicationContext.getString(R.string.firestore_database_id)
+        )
+        val cloudRepository = UserCloudRepository(firestoreDb)
         val gpsClient = GpsLocationClient(applicationContext)
         val aiAssistant = TransitAiAssistant()
 
         setContent {
             MueveTTheme {
-                val vm: MueveTViewModel = viewModel(
-                    factory = MueveTViewModel.Factory(repository, gpsClient, aiAssistant)
+                MueveTAuthRoot(
+                    repository = repository,
+                    cloudRepository = cloudRepository,
+                    gpsClient = gpsClient,
+                    aiAssistant = aiAssistant,
                 )
-                MueveTApp(viewModel = vm, repository = repository)
             }
+        }
+    }
+}
+
+@Composable
+private fun MueveTAuthRoot(
+    repository: TransitRepository,
+    cloudRepository: UserCloudRepository,
+    gpsClient: GpsLocationClient,
+    aiAssistant: TransitAiAssistant,
+) {
+    val currentUser by Firebase.auth.authStateFlow()
+        .collectAsStateWithLifecycle(initialValue = Firebase.auth.currentUser)
+
+    val user = currentUser
+    if (user == null) {
+        AuthScreen(onAuthSuccess = { /* authStateFlow emits signed-in user automatically */ })
+    } else {
+        key(user.uid) {
+            val context = LocalContext.current
+            val scope = rememberCoroutineScope()
+            val credentialManager = remember(context) { CredentialManager.create(context) }
+            val vm: MueveTViewModel = viewModel(
+                key = user.uid,
+                factory = MueveTViewModel.Factory(
+                    repository = repository,
+                    cloudRepository = cloudRepository,
+                    gpsClient = gpsClient,
+                    aiAssistant = aiAssistant,
+                    currentUserId = user.uid,
+                ),
+            )
+            MueveTApp(
+                viewModel = vm,
+                repository = repository,
+                currentUser = user,
+                onSignOut = {
+                    signOutGoogle(
+                        credentialManager = credentialManager,
+                        scope = scope,
+                        onBeforeSignOut = { vm.cancelCloudListeners() },
+                    )
+                },
+            )
         }
     }
 }
@@ -101,13 +186,33 @@ class MainActivity : ComponentActivity() {
 fun MueveTApp(
     viewModel: MueveTViewModel,
     repository: TransitRepository,
+    currentUser: FirebaseUser,
+    onSignOut: () -> Unit,
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
+    var showAccountDialog by remember { mutableStateOf(false) }
+
+    val displayName = uiState.userProfile?.displayName?.takeIf { it.isNotBlank() }
+        ?: currentUser.displayName?.takeIf { it.isNotBlank() }
+        ?: currentUser.email?.substringBefore("@")
+        ?: "Usuario MueveT"
+    val userEmail = uiState.userProfile?.email?.takeIf { it.isNotBlank() }
+        ?: currentUser.email
+        ?: ""
+    val userInitials = displayName
+        .split(Regex("\\s+"))
+        .filter { it.isNotBlank() }
+        .take(2)
+        .mapNotNull { it.firstOrNull()?.uppercaseChar() }
+        .joinToString("")
+        .ifBlank { "M" }
 
     BackHandler(enabled = uiState.selectedTab != AppTab.EXPLORA) {
         viewModel.selectTab(AppTab.EXPLORA)
     }
+
+    var hasAutoRequestedLocation by rememberSaveable { mutableStateOf(false) }
 
     val locationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions()
@@ -117,6 +222,20 @@ fun MueveTApp(
         viewModel.onLocationPermissionResult(granted)
         if (granted && uiState.selectedTab == AppTab.CONTRIBUIR) {
             viewModel.toggleGpsRouteRecording()
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        if (!uiState.hasLocationPermission && !hasAutoRequestedLocation) {
+            hasAutoRequestedLocation = true
+            locationPermissionLauncher.launch(
+                arrayOf(
+                    Manifest.permission.ACCESS_FINE_LOCATION,
+                    Manifest.permission.ACCESS_COARSE_LOCATION,
+                )
+            )
+        } else if (uiState.hasLocationPermission) {
+            viewModel.startLiveLocationUpdates()
         }
     }
 
@@ -168,6 +287,9 @@ fun MueveTApp(
             topBar = {
                 MueveTHeader(
                     hasGpsFix = uiState.hasLocationPermission && uiState.currentGpsLocation != null,
+                    placeName = uiState.currentPlaceName,
+                    userInitials = userInitials,
+                    onAccountClick = { showAccountDialog = true },
                     modifier = Modifier.windowInsetsPadding(WindowInsets.statusBars),
                 )
             },
@@ -262,6 +384,11 @@ fun MueveTApp(
         TripSearchSheet(
             initialOrigin = uiState.originQuery,
             initialDestination = uiState.destinationQuery,
+            initialIsLiveOrigin = uiState.isUsingLiveOrigin,
+            liveAddress = uiState.currentDetailedAddress ?: uiState.currentPlaceName,
+            liveCoordinates = uiState.currentGpsLocation,
+            hasLocationPermission = uiState.hasLocationPermission,
+            onRefreshLocation = requestOrRefreshGps,
             onDismiss = viewModel::closeTripSearch,
             onApplySearch = viewModel::applyTripSearch,
             onClearSearch = viewModel::clearTripSearch,
@@ -281,6 +408,90 @@ fun MueveTApp(
             onToggleSave = { viewModel.toggleSavedRoute(detailRoute) },
             onMarkTraveled = { viewModel.markRouteAsTraveled(detailRoute) },
             onReportRoute = { viewModel.openContributeForRoute(detailRoute.id) },
+        )
+    }
+
+    if (showAccountDialog) {
+        AlertDialog(
+            onDismissRequest = { showAccountDialog = false },
+            containerColor = SurfaceWhite,
+            title = {
+                Text(
+                    text = "Cuenta MueveT",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = InkPrimary,
+                    fontWeight = FontWeight.Bold,
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = displayName,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = InkPrimary,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    if (userEmail.isNotBlank()) {
+                        Text(
+                            text = userEmail,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = InkSecondary,
+                        )
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = SageTint,
+                        border = BorderStroke(1.dp, SageBorder),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.VerifiedUser,
+                                contentDescription = null,
+                                tint = CapacityLow,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = "Cuenta registrada en servidores MueveT",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = ForestGreen,
+                                fontWeight = FontWeight.Medium,
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showAccountDialog = false
+                        onSignOut()
+                    },
+                    colors = ButtonDefaults.textButtonColors(contentColor = CapacityHigh),
+                    modifier = Modifier.testTag("sign_out_button"),
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.Logout,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Cerrar sesión", fontWeight = FontWeight.SemiBold)
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showAccountDialog = false },
+                    colors = ButtonDefaults.textButtonColors(contentColor = InkSecondary),
+                    modifier = Modifier.testTag("close_account_dialog_button"),
+                ) {
+                    Text("Cerrar")
+                }
+            },
         )
     }
 }

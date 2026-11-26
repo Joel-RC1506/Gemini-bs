@@ -82,8 +82,8 @@ object TransitJsonCodec {
                     name = obj.optString("name", "Parada ${idx + 1}"),
                     x = obj.optDouble("x", 0.5).toFloat(),
                     y = obj.optDouble("y", 0.5).toFloat(),
-                    lat = obj.optDouble("lat", 19.4326),
-                    lng = obj.optDouble("lng", -99.1332),
+                    lat = obj.optDouble("lat", 19.2826),
+                    lng = obj.optDouble("lng", -99.6557),
                 )
             }
         }.getOrDefault(emptyList())
@@ -113,8 +113,8 @@ object TransitJsonCodec {
                 MapPoint(
                     x = obj.optDouble("x", 0.5).toFloat(),
                     y = obj.optDouble("y", 0.5).toFloat(),
-                    lat = obj.optDouble("lat", 19.4326),
-                    lng = obj.optDouble("lng", -99.1332),
+                    lat = obj.optDouble("lat", 19.2826),
+                    lng = obj.optDouble("lng", -99.6557),
                 )
             }
         }.getOrDefault(emptyList())

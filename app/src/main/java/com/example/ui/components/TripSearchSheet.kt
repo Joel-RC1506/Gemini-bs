@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.GpsFixed
 import androidx.compose.material.icons.filled.MyLocation
 import androidx.compose.material.icons.filled.Place
 import androidx.compose.material.icons.filled.Search
@@ -33,6 +34,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -42,6 +44,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.example.data.model.GpsPoint
+import com.example.ui.theme.CapacityLow
 import com.example.ui.theme.CardBorder
 import com.example.ui.theme.CreamBg
 import com.example.ui.theme.ForestGreen
@@ -50,16 +54,17 @@ import com.example.ui.theme.InkSecondary
 import com.example.ui.theme.SageTint
 import com.example.ui.theme.SurfaceWhite
 import com.example.ui.theme.Terracotta
+import java.util.Locale
 
 private val PopularDestinations = listOf(
-    "Chapultepec",
     "Centro",
-    "Juárez",
-    "Roma Norte",
-    "Buenavista",
-    "Polanco",
-    "Condesa",
-    "Coyoacán",
+    "Terminal Toluca",
+    "Ciudad Universitaria",
+    "Paseo Tollocan",
+    "Metepec",
+    "Zinacantepec",
+    "Galerías Toluca",
+    "Pilares",
 )
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -67,15 +72,40 @@ private val PopularDestinations = listOf(
 fun TripSearchSheet(
     initialOrigin: String,
     initialDestination: String,
+    initialIsLiveOrigin: Boolean,
+    liveAddress: String?,
+    liveCoordinates: GpsPoint?,
+    hasLocationPermission: Boolean,
+    onRefreshLocation: () -> Unit,
     onDismiss: () -> Unit,
-    onApplySearch: (origin: String, destination: String) -> Unit,
+    onApplySearch: (origin: String, destination: String, useLiveOrigin: Boolean) -> Unit,
     onClearSearch: () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val resolvedLiveText = remember(liveAddress, liveCoordinates) {
+        liveAddress?.takeIf { it.isNotBlank() }
+            ?: liveCoordinates?.let { String.format(Locale.US, "GPS: %.4f, %.4f", it.lat, it.lng) }
+    }
+
+    var isFollowingLiveLocation by remember(initialOrigin, initialIsLiveOrigin) {
+        mutableStateOf(
+            initialIsLiveOrigin ||
+                initialOrigin.isBlank() ||
+                initialOrigin.equals("Mi ubicación actual", ignoreCase = true)
+        )
+    }
     var origin by remember(initialOrigin) {
-        mutableStateOf(initialOrigin.ifBlank { "Mi ubicación actual" })
+        mutableStateOf(
+            if (isFollowingLiveLocation) resolvedLiveText.orEmpty() else initialOrigin
+        )
     }
     var destination by remember(initialDestination) { mutableStateOf(initialDestination) }
+
+    LaunchedEffect(resolvedLiveText, isFollowingLiveLocation) {
+        if (isFollowingLiveLocation && !resolvedLiveText.isNullOrBlank()) {
+            origin = resolvedLiveText
+        }
+    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -117,15 +147,68 @@ fun TripSearchSheet(
                 Column(modifier = Modifier.weight(1f)) {
                     OutlinedTextField(
                         value = origin,
-                        onValueChange = { origin = it },
-                        label = { Text("Punto de partida") },
+                        onValueChange = {
+                            origin = it
+                            isFollowingLiveLocation = false
+                        },
+                        label = {
+                            Text(if (isFollowingLiveLocation) "Mi ubicación actual" else "Punto de partida")
+                        },
+                        placeholder = {
+                            Text(
+                                if (hasLocationPermission) {
+                                    "Obteniendo tu ubicación en tiempo real..."
+                                } else {
+                                    "Activa GPS o escribe tu punto de partida"
+                                }
+                            )
+                        },
                         leadingIcon = {
                             Icon(
                                 imageVector = Icons.Filled.MyLocation,
                                 contentDescription = null,
-                                tint = ForestGreen,
+                                tint = if (isFollowingLiveLocation) CapacityLow else ForestGreen,
                                 modifier = Modifier.size(18.dp),
                             )
+                        },
+                        trailingIcon = {
+                            IconButton(
+                                onClick = {
+                                    isFollowingLiveLocation = true
+                                    onRefreshLocation()
+                                    if (!resolvedLiveText.isNullOrBlank()) {
+                                        origin = resolvedLiveText
+                                    }
+                                },
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .testTag("use_live_location_button"),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.GpsFixed,
+                                    contentDescription = "Usar mi ubicación actual en tiempo real",
+                                    tint = if (isFollowingLiveLocation) ForestGreen else InkSecondary,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                        },
+                        supportingText = {
+                            when {
+                                isFollowingLiveLocation && !resolvedLiveText.isNullOrBlank() -> {
+                                    Text(
+                                        text = "Actualizándose en tiempo real con tu GPS",
+                                        color = CapacityLow,
+                                        style = MaterialTheme.typography.labelSmall,
+                                    )
+                                }
+                                !hasLocationPermission -> {
+                                    Text(
+                                        text = "Toca el ícono de GPS para escribir tu ubicación en tiempo real",
+                                        color = InkSecondary,
+                                        style = MaterialTheme.typography.labelSmall,
+                                    )
+                                }
+                            }
                         },
                         singleLine = true,
                         shape = RoundedCornerShape(14.dp),
@@ -146,7 +229,7 @@ fun TripSearchSheet(
                         value = destination,
                         onValueChange = { destination = it },
                         label = { Text("¿A dónde vas?") },
-                        placeholder = { Text("Ej. Chapultepec, Polanco, Roma Norte") },
+                        placeholder = { Text("Ej. Terminal Toluca, Metepec, CU") },
                         leadingIcon = {
                             Icon(
                                 imageVector = Icons.Filled.Place,
@@ -176,6 +259,7 @@ fun TripSearchSheet(
                         val tmp = origin
                         origin = destination
                         destination = tmp
+                        isFollowingLiveLocation = false
                     },
                     modifier = Modifier.size(48.dp),
                 ) {
@@ -222,7 +306,7 @@ fun TripSearchSheet(
             Spacer(modifier = Modifier.height(20.dp))
 
             Button(
-                onClick = { onApplySearch(origin, destination) },
+                onClick = { onApplySearch(origin, destination, isFollowingLiveLocation) },
                 shape = RoundedCornerShape(14.dp),
                 colors = ButtonDefaults.buttonColors(
                     containerColor = Terracotta,

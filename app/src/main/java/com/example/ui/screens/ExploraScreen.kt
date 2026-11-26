@@ -42,6 +42,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -91,6 +92,8 @@ fun ExploraScreen(
                     selectedRouteId = uiState.selectedRouteId,
                     hasLocationPermission = uiState.hasLocationPermission,
                     currentGpsLocation = uiState.currentGpsLocation,
+                    currentPlaceName = uiState.currentPlaceName,
+                    recordedGpsTrail = uiState.recordedGpsTrail,
                     onSelectRoute = onSelectRouteOnMap,
                     onRequestLocationOrRecenter = onRequestLocationOrRecenter,
                     onReportClick = onReportClick,
@@ -132,6 +135,7 @@ fun ExploraScreen(
                                 )
                             ) {
                                 append(stringResource(R.string.explora_headline_prefix))
+                                append(" ")
                             }
                             withStyle(
                                 SpanStyle(
@@ -184,7 +188,9 @@ fun ExploraScreen(
                             Spacer(modifier = Modifier.width(12.dp))
                             Text(
                                 text = if (hasActiveTripQuery) {
-                                    val from = uiState.originQuery.ifBlank { "Mi ubicación" }
+                                    val from = uiState.originQuery.ifBlank {
+                                        uiState.currentDetailedAddress ?: uiState.currentPlaceName ?: "Mi ubicación"
+                                    }
                                     val to = uiState.destinationQuery.ifBlank { "Cualquier destino" }
                                     "$from → $to"
                                 } else {
@@ -193,6 +199,8 @@ fun ExploraScreen(
                                 style = MaterialTheme.typography.bodyLarge,
                                 color = if (hasActiveTripQuery) InkPrimary else InkSecondary,
                                 fontWeight = if (hasActiveTripQuery) FontWeight.SemiBold else FontWeight.Normal,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f),
                             )
                             if (hasActiveTripQuery) {
@@ -300,7 +308,11 @@ fun ExploraScreen(
                         )
                         Spacer(modifier = Modifier.width(4.dp))
                         Text(
-                            text = "A 500 m",
+                            text = when {
+                                uiState.hasLocationPermission && uiState.currentGpsLocation != null ->
+                                    uiState.currentPlaceName ?: "GPS en vivo"
+                                else -> "Toluca"
+                            },
                             style = MaterialTheme.typography.bodySmall,
                             color = InkSecondary,
                         )
